@@ -2180,6 +2180,8 @@ public class Resolver implements Expr.Visitor<JactlType>, Stmt.Visitor<Void> {
     if (expr.callee.isFunctionCall()) {
       // Special case where we know the function directly and get its return type
       FunctionDescriptor func = ((Expr.Identifier)expr.callee).getFuncDescriptor();
+      // Handle forward reference where return type may not yet have been resolved
+      resolve(func.returnType);
       expr.type = func.returnType;
     }
     return expr.type;

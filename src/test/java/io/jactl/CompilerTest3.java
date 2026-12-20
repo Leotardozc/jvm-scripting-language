@@ -1444,4 +1444,83 @@ public class CompilerTest3 extends BaseTest {
     }
     assertTrue(err.toString().toLowerCase().contains("unknown variable"));
   }
+
+  @Test public void paramCapturedByDefaultClosure() {
+    test("def f(x, y = { x }) { y() }; f(5, { 99 })", 99);
+    test("def f(x, y = { x }) { y() }; f(5)", 5);
+    test("def f(x, y = { x }) { y() }; f(x:5, y:{ 99 })", 99);
+    test("def f(x, y = { x }) { x = 7; y() }; f(5)", 7);
+    test("def f(int x, y = { x * 2 }) { y() }; f(5, { 99 })", 99);
+    test("def f(int x, y = { x * 2 }) { y() }; f(5)", 10);
+    test("class X { def m(x, y = { x }) { y() } }; new X().m(5, { 99 })", 99);
+    test("class X { def m(x, y = { x }) { y() } }; new X().m(5)", 5);
+    test("class X { static def m(x, y = { x }) { y() } }; X.m(5, { 99 })", 99);
+    test("class X { def m(x, y = { x }) { y() } }; X x = new X(); x.m(5, { 99 })", 99);
+    test("def f(x, y = { x }) { y() }; def g = f; g(5, { 99 })", 99);
+    test("class X { def m(x, y = { x }) { y() } }; def x = new X(); x.m(5, { 99 })", 99);
+    test("class X { def m(int x, y = { x }) { y() } }; new X().m(5, { 99 })", 99);
+    test("class X { def m(int x, y = { x }) { y() } }; new X().m(5)", 5);
+    test("class X { def m(long x, y = { x }) { y() } }; new X().m(5L, { 99 })", 99);
+    test("class X { def m(double x, y = { x }) { x += 1; y() } }; new X().m(5.5D)", 6.5D);
+    test("class X { def m(double x, long z, y = { x + z }) { y() } }; new X().m(1.5D, 2L)", 3.5D);
+  }
+
+  @Test public void paramCapturedByDefaultClosureOverride() {
+    test("class X { def m(x, y = { x }) { y() } }; class Y extends X { def m(x,y) { x + y } }; X x = new Y(); x.m(5, 6)", 11);
+    String subCaptures = "class B { def m(x, y = 2) { 'B' } }; class C extends B { def m(x, y = { x }) { 'C' + y() } }; ";
+    test(subCaptures + "B b = new C(); b.m(1, { 9 })", "C9");
+    test(subCaptures + "B b = new C(); b.m(1)", "C1");
+    test(subCaptures + "C c = new C(); c.m(1, { 9 })", "C9");
+    test(subCaptures + "def b = new C(); b.m(1, { 9 })", "C9");
+    test(subCaptures + "B b = new B(); b.m(1, 2)", "B");
+    String baseCaptures = "class B { def m(x, y = { x }) { 'B' + y() } }; class C extends B { def m(x, y = 2) { 'C' + y } }; ";
+    test(baseCaptures + "B b = new C(); b.m(1, 2)", "C2");
+    test(baseCaptures + "B b = new C(); b.m(1)", "C2");
+    test(baseCaptures + "C c = new C(); c.m(1, 3)", "C3");
+    test(baseCaptures + "B b = new B(); b.m(1, { 9 })", "B9");
+    test(baseCaptures + "def b = new C(); b.m(1, 2)", "C2");
+    String bothCapture = "class B { def m(x, y = { x }) { 'B' + y() } }; class C extends B { def m(x, y = { x * 10 }) { 'C' + y() } }; ";
+    test(bothCapture + "B b = new C(); b.m(1, { 9 })", "C9");
+    test(bothCapture + "B b = new C(); b.m(1)", "C10");
+    test("class B { def m(x, y = { x }) { 'B' + y() } }; class C extends B { def m(x, y = 2) { 'C' + super.m(x, { y }) } }; B b = new C(); b.m(1, 2)", "CB2");
+    String threeLevels = "class A { def m(x, y = 2) { 'A' } }; class B extends A { def m(x, y = { x }) { 'B' } }; class C extends B { def m(x, y = 3) { 'C' } }; ";
+    test(threeLevels + "A a = new B(); a.m(1, 2)", "B");
+    test(threeLevels + "A a = new C(); a.m(1, 2)", "C");
+    test(threeLevels + "B b = new C(); b.m(1, { 9 })", "C");
+    String shared = "class B { def m(x, y = 2) { 'B' } }; class C extends B { def m(x, y = { x }) { x = 7; y() } }; ";
+    test(shared + "B b = new C(); b.m(1)", 7);
+    test(shared + "B b = new C(); b.m(1, { 99 })", 99);
+  }
+
+  @Test public void multiVarDeclVarNoInitialiser() {
+    testError("def (var a, var b)", "initialiser expression required");
+    testError("def (int p, var q)", "initialiser expression required");
+    testError("def (var a, int b)", "initialiser expression required");
+    testError("var q", "initialiser expression required");
+    test("def (var a, var b) = [1, 2]; a + b", 3);
+    test("def (int a, def b); a", 0);
+  }
+
+  @Test public void instSubscriptQuestionEqualsResultUsed() {
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; int b = 3; def r = (x[k] ?= b); r", 3);
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; int b = 3; def r = (x[k] ?= b); x.f", 3);
+    test("class X { long f = 1 }; X x = new X(); String k = 'f'; long b = 3; def r = (x[k] ?= b); r", 3L);
+    test("class X { String f = 'a' }; X x = new X(); String k = 'f'; def r = (x[k] ?= 'b'); r", "b");
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; def b = null; def r = (x[k] ?= b); r", null);
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; def b = null; x[k] ?= b; x.f", 1);
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; int b = 3; x[k] = b; x.f", 3);
+    test("class X { int f = 1 }; X x = new X(); int b = 3; def r = (x.f ?= b); r", 3);
+    test("def m = [f:1]; String k = 'f'; int b = 3; def r = (m[k] ?= b); r", 3);
+    test("class X { int f = 1 }; X x = new X(); String k = 'f'; x[k] ?= 4; x.f", 4);
+  }
+
+  @Test public void forwardRefFunctionInstanceReturnFieldAccess() {
+    test("class B { int j = 2 }; class A { def g() { new B().j } }; new A().g()", 2);
+    test("class B { int j = 2 }; class A { def g() { f().j }; B f() { new B() } }; new A().g()", 2);
+    test("class B { int j = 2 }; class A { static def g() { f().j }; static B f() { new B() } }; A.g()", 2);
+    test("class B { int j = 2 }; def g() { f().j }; B f() { new B() }; g()", 2);
+    test("class B { int j = 2; def k() { j * 10 } }; class A { def g() { f().k() }; B f() { new B() } }; new A().g()", 20);
+    test("class A { static def g() { f().j }; static B f() { [j:3] } }; class B { int j = 2 }; A.g()", 3);
+    test("class B { int j = 2 }; class A { B f() { new B() }; def g() { f().j } }; new A().g()", 2);
+  }
 }  

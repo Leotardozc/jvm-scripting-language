@@ -361,20 +361,44 @@ public class ClassCompiler {
       constructor.visitFieldInsn(PUTFIELD, internalName, instanceHandleName, JactlMethodHandle.TYPE_DESCRIPTOR);
     }
 
-    doCompileMethod(method, methodName, false);
+    doCompileMethod(method, methodName);
     // For all methods that have parameters (apart from script main method), we generate a wrapper
     // method to handle filling in of optional parameter values and to support named parameter
     // invocation
-    doCompileMethod(method.wrapper, wrapperMethodName, false);
+    doCompileMethod(method.wrapper, wrapperMethodName);
     addHandleToClass(method);
   }
 
-  protected void doCompileMethod(Expr.FunDecl method, String methodName, boolean isScriptMain) {
+  protected void doCompileMethod(Expr.FunDecl method, String methodName) {
     // Wrapper methods can't be final
     assert !method.functionDescriptor.isFinal || !method.isWrapper;
 
+    int accessType = ACC_PUBLIC;
+    
+    // If we have a method then it is possible for the method to have HeapLocal parameters if
+    // the default value for a parameter is a closure that closes over another parameter:
+    //   class X { def f(x, y = { x * x }) { x + y() } }
+    // We need to make sure that the signature for the method f() does not have HeapLocals in
+    // it since there may later be a subclass that wants to override it and doesn't need HeapLocal
+    // or we could have a parent method without HeapLocal and subclass needs a version with HeapLocal.
+    // In these situations we construct a thin forwarding method with the proper signature (no HeapLocal)
+    // which constructs the HeapLocals needed and then invokes the actual method.
+    if (!method.isWrapper && !method.isClosure() && !classDecl.isScriptClass() && method.parameters.stream().anyMatch(m -> m.declExpr.isPassedAsHeapLocal)) {
+      MethodVisitor mv = cv.visitMethod(ACC_PUBLIC | (method.isStatic() ? ACC_STATIC : 0) | (method.functionDescriptor.isFinal || method.isClosure() ? ACC_FINAL : 0),
+                                        methodName,
+                                        MethodCompiler.getMethodDescriptor(method.returnType, MethodCompiler.methodParamTypes(method, true)),
+                                        null, null);
+      mv.visitCode();
+      
+      MethodCompiler methodCompiler = new MethodCompiler(this, method, methodName, mv);
+      methodCompiler.compileHeapLocalForwarder();
+      mv.visitEnd();
+
+      accessType = ACC_PRIVATE;
+    }
+    
     // Parameter types: heapLocals + params
-    MethodVisitor mv = cv.visitMethod(ACC_PUBLIC | (method.isStatic() ? ACC_STATIC : 0) | (method.functionDescriptor.isFinal || method.isClosure() ? ACC_FINAL : 0),
+    MethodVisitor mv = cv.visitMethod(accessType | (method.isStatic() ? ACC_STATIC : 0) | (method.functionDescriptor.isFinal || method.isClosure() ? ACC_FINAL : 0),
                                       methodName,
                                       MethodCompiler.getMethodDescriptor(method),
                                       null, null);

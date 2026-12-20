@@ -70,6 +70,7 @@ public class Utils {
   public static final String JACTL_INIT_NOASYNC  = JACTL_PREFIX + "initNoAsync";
   public static final String JACTL_SCRIPT_PREFIX = JACTL_PREFIX + "Script";
   public static final String JACTL_EVAL_SCRIPT_PREFIX = JACTL_SCRIPT_PREFIX + "Eval";
+  public static final String JACTL_HEAP_LOCAL_SUFFIX  = "$hl";   // For methods that need heaplocal parameters
 
   public static final String JACTL_FIELDS_METHODS_MAP           = JACTL_PREFIX + "FieldsAndMethods";
   public static final String JACTL_FIELDS_METHODS_GETTER        = JACTL_PREFIX + "getFieldsAndMethods";

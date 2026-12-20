@@ -65,7 +65,7 @@ public class ScriptCompiler extends ClassCompiler {
     Expr.FunDecl method     = classDecl.scriptMain.declExpr;
     String       methodName =  method.functionDescriptor.implementingMethod;
 
-    doCompileMethod(method, methodName, true);
+    doCompileMethod(method, methodName);
     addHandleToClass(method);
   }
 

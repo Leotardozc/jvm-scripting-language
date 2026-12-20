@@ -986,8 +986,11 @@ public class Parser {
     else {
       // No initialisers
       for (int i = 0; i < identifiers.size(); i++) {
-        Token varName = identifiers.get(i).third;
-        stmts.stmts.add(createVarDecl(varName, identifiers.get(i).second, null, null, isInClassDecl, false, false));
+        Triple<Token,JactlType,Token> ident = identifiers.get(i);
+        if (ident.second.is(UNKNOWN)) {
+          error("Initialiser expression required for 'var' declaration", ident.first);
+        }
+        stmts.stmts.add(createVarDecl(ident.third, ident.second, null, null, isInClassDecl, false, false));
       }
     }
     stmts.isSingleStmt = true;

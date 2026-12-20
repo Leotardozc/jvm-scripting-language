@@ -390,6 +390,70 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     assert stack.isEmpty() : "non-empty stack at end of method " + methodFunDecl.functionDescriptor.implementingMethod + ". Type stack = " + stack;
   }
 
+  void compileHeapLocalForwarder() {
+    classCompiler.printNewTrace();
+
+    // Allow room for object instance at idx 0
+    if (!methodFunDecl.isStatic()) {
+      stack.allocateSlot(JactlType.createInstanceType(classCompiler.classDecl.classDescriptor));  // this
+    }
+
+    assert methodFunDecl.heapLocals.isEmpty(): "There shouldn't be HeapLocals for method that are not actual parameters";
+
+    if (methodFunDecl.functionDescriptor.isAsync()) {
+      continuationVar = stack.allocateSlot(CONTINUATION);
+    }
+    if (methodFunDecl.functionDescriptor.needsLocation) {
+      sourceVar = stack.allocateSlot(STRING);
+      offsetVar = stack.allocateSlot(INT);
+    }
+
+    // Process parameters in order to allocate their slots in the right order
+    methodFunDecl.parameters.forEach(p -> {
+      // We want the actual type and not a HEAP_LOCAL for this forwarding method
+      boolean isHeapLocal = p.declExpr.isHeapLocal;
+      p.declExpr.isHeapLocal = false;
+      defineVar(p.declExpr);
+      p.declExpr.isHeapLocal = isHeapLocal;
+    });
+
+    // Create HeapLocals for parameters that need it
+    for (Stmt.VarDecl p: methodFunDecl.parameters) {
+      if (p.declExpr.isPassedAsHeapLocal) {
+        promoteToHeapLocal(p);
+      }
+    }
+    
+    // Invoke the actual method
+    if (!methodFunDecl.isStatic()) {
+      loadLocal(0);
+    }
+    if (methodFunDecl.functionDescriptor.isAsync()) {
+      loadNullContinuation();
+    }
+    if (methodFunDecl.functionDescriptor.needsLocation) {
+      loadLocation(methodFunDecl.location);
+    }
+    methodFunDecl.parameters.forEach(p -> loadLocal(p.declExpr.slot));
+    invokeMethod(methodFunDecl.isStatic(), true,
+                 classCompiler.internalName,
+                 methodName,
+                 methodFunDecl.returnType, 
+                 methodParamTypes(methodFunDecl),
+                 getMethodDescriptor(methodFunDecl));
+    
+    assert errors.isEmpty() : "Unexpected error: " + new CompileError(errors).toString();
+
+    emitReturn(methodFunDecl.returnType);
+    
+    Label end = new Label();
+    mv.visitLabel(end);
+    methodFunDecl.parameters.forEach(p -> undefineVar(p.declExpr, end));
+    
+    mv.visitMaxs(0, 0);
+  }
+  
+  
   private boolean globalAliases() {
     return classCompiler.context.globalAliases();
   }
@@ -3878,59 +3942,68 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       Utils.newArray(mv, type, numDimensionsSepcified, location);
       popType(numDimensionsSepcified); // pop the array size(s)
       pushType(type);
+      return;
     }
-    else {
-      if (type.isHostClass()) {
-        // For host class instances we have to call the actual constructor with any args
-        Class<?> javaClass = type.getJavaClass();
-        Constructor constructor = (Constructor)classCompiler.context.findMatchingHostClassConstructor(javaClass, JactlContext.getJactlTypes(args), err -> { throw new CompileError(err, location); });
+    if (type.isHostClass()) {
+      // For host class instances we have to call the actual constructor with any args
+      Class<?> javaClass = type.getJavaClass();
+      Constructor constructor = (Constructor) classCompiler.context.findMatchingHostClassConstructor(javaClass, JactlContext.getJactlTypes(args), err -> {
+        throw new CompileError(err, location);
+      });
 
-        if (constructor == null) {
-          loadConst(javaClass);
-          loadLocation(location);
-          loadArgsAsObjectArr(args);
-          invokeMethod(RuntimeUtils.INVOKE_HOST_CONSTRUCTOR);
-          checkCast(type);
+      if (constructor == null) {
+        loadConst(javaClass);
+        loadLocation(location);
+        loadArgsAsObjectArr(args);
+        invokeMethod(RuntimeUtils.INVOKE_HOST_CONSTRUCTOR);
+        checkCast(type);
+      }
+      else {
+        // If we have any async args we need to evaluate them first because we can't save the state
+        // of an uninitialised instance. Normally we would just rely on invokeMaybeAsync() to take
+        // care of preserving the stack and any locals but a freshly "newed" instance (before call to
+        // to "<init>" can't be saved. It must be initialised first.
+        boolean asyncArgs = false;
+        for (Expr arg : args) {
+          if (arg.isAsync) {
+            asyncArgs = true;
+          }
+        }
+        if (asyncArgs) {
+          compileAndConvert(args, constructor.getParameterTypes(), constructor.isVarArgs());
+          // Save args (in reverse order since they are on a stack)
+          List<Integer> argSlots = IntStream.range(0, args.size()).map(i -> stack.saveInTemp()).boxed().collect(Collectors.toList());
+          _newInstance(type.getInternalName(), type.isHostClass());
+          pushType(type);
+          dupVal();
+          // Restore args using argSlots in reverse order
+          for (int i = argSlots.size() - 1; i >= 0; i--) {
+            loadLocal(argSlots.get(i));
+          }
+          invokeAndCatchHostClassMethod(javaClass, constructor, VOID, location);
         }
         else {
-          // If we have any async args we need to evaluate them first because we can't save the state
-          // of an uninitialised instance. Normally we would just rely on invokeMaybeAsync() to take
-          // care of preserving the stack and any locals but a freshly "newed" instance (before call to
-          // to "<init>" can't be saved. It must be initialised first.
-          boolean asyncArgs = false;
-          for (Expr arg : args) {
-            if (arg.isAsync) {
-              asyncArgs = true;
-            }
-          }
-          if (asyncArgs) {
-            compileAndConvert(args, constructor.getParameterTypes(), constructor.isVarArgs());
-            // Save args (in reverse order since they are on a stack)
-            List<Integer> argSlots = IntStream.range(0, args.size()).map(i -> stack.saveInTemp()).boxed().collect(Collectors.toList());
-            _newInstance(type.getInternalName(), type.isHostClass());
-            pushType(type);
-            dupVal();
-            // Restore args using argSlots in reverse order
-            for (int i = argSlots.size() - 1; i >= 0; i--) {
-              loadLocal(argSlots.get(i));
-            }
-            invokeAndCatchHostClassMethod(javaClass, constructor, VOID, location);
-          }
-          else {
-            _newInstance(type.getInternalName(), type.isHostClass());
-            pushType(type);
-            dupVal();
-            compileAndConvert(args, constructor.getParameterTypes(), constructor.isVarArgs());
-            invokeAndCatchHostClassMethod(javaClass, constructor, VOID, location);
-          }
+          _newInstance(type.getInternalName(), type.isHostClass());
+          pushType(type);
+          dupVal();
+          compileAndConvert(args, constructor.getParameterTypes(), constructor.isVarArgs());
+          invokeAndCatchHostClassMethod(javaClass, constructor, VOID, location);
         }
       }
-      else if (type.is(INSTANCE)) {
-        _newInstance(type.getInternalName(), type.isHostClass());
-        pushType(type);
-        compile(callInit);
-      }
+      return;
     }
+    if (type.is(INSTANCE)) {
+      _newInstance(type.getInternalName(), type.isHostClass());
+      pushType(type);
+      compile(callInit);
+      return;
+    }
+    if (type.is(HEAPLOCAL)) {
+      _newInstance(HeapLocal.class);
+      pushType(type);
+      return;
+    }
+    throw new IllegalStateException("Unexpected type " + type);
   }
   
   private void compileAndConvert(List<Expr> args, Class<?>[] types, boolean isVarArgs) {
@@ -4167,7 +4240,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     return func.getMethodDescriptor();
   }
 
-  private static String getMethodDescriptor(JactlType returnType, List<JactlType> paramTypes) {
+  public static String getMethodDescriptor(JactlType returnType, List<JactlType> paramTypes) {
     // Method descriptor is return type followed by array of parameter types.
     Type[] pTypes = new Type[paramTypes.size()];
     for (int i = 0; i < pTypes.length; i++) {
@@ -4201,6 +4274,10 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
   }
 
   private static List<JactlType> methodParamTypes(Expr.FunDecl funDecl) {
+    return methodParamTypes(funDecl, false);
+  }
+  
+  public static List<JactlType> methodParamTypes(Expr.FunDecl funDecl, boolean ignoreHeapLocalParams) {
     // We include a HeapLocal object for each heap var param that the function needs
     // before adding a type for each actual parameter.
     List<JactlType> params = new ArrayList<>();
@@ -4217,7 +4294,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       params.add(INT);
     }
     for (Stmt.VarDecl p : funDecl.parameters) {
-      params.add(p.declExpr.isPassedAsHeapLocal ? HEAPLOCAL : p.declExpr.type);
+      params.add(p.declExpr.isPassedAsHeapLocal && !ignoreHeapLocalParams ? HEAPLOCAL : p.declExpr.type);
     }
     return params;
   }
@@ -5750,7 +5827,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
                              box();
                              newInstance(HEAPLOCAL);
                              int temp = stack.allocateSlot(HEAPLOCAL);
-                             dupType();
+                             dupVal();
                              storeLocal(temp);
                              swap();
                              invokeMethod(HeapLocal.SET_VALUE_METHOD);
@@ -6070,6 +6147,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     }
     stack.freeSlot(varDecl.slot);
     varDecl.slot = -1;
+    varDecl.declLabel = null;
   }
 
   private void loadGlobals() {
