@@ -655,6 +655,15 @@ public class ListMapArrayTests extends BaseTest {
     testError("double[] a; a[0] = 1; a[0]", "null value for array");
     testError("Decimal[] a; a[-1] = 1; a[0]", "null value for array");
     testError("String[] a; a[0] = 'abc'; a[0]", "null value for array");
+    test("int[] i = [1,2,3] as int[]; long x = -1L; i[x]", 3);
+    test("int[] i = [1,2,3] as int[]; long x = -1L; i[x] += 1; i[x]", 4);
+    testError("int[] i = [1,2,3] as int[]; long x = -4L; i[x] = 1", "array index out of bounds: -4");
+    testError("int[] i = [1,2,3] as int[]; long x = -4L; i[x] += 1", "array index out of bounds: -4");
+    testError("int[] i = [1,2,3] as int[]; long x = -4L; i[x]", "array index out of bounds: -4");
+    testError("int[] i = [1,2,3] as int[]; long x = " + Integer.MIN_VALUE + "L; i[x]", "array index out of bounds");
+    testError("int[] i = [1,2,3] as int[]; long x = " + Integer.MAX_VALUE + "L; i[x]", "array index out of bounds");
+    testError("int[] i = [1,2,3] as int[]; long x = " + Integer.MIN_VALUE + "L - 1; i[x]", "array index out of bounds");
+    testError("int[] i = [1,2,3] as int[]; long x = " + Integer.MAX_VALUE + "L + 1; i[x]", "array index out of bounds");
   }
 
   @Test public void intArrays() {

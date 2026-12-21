@@ -217,6 +217,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
   public static final MethodRef LIST_GET_METHOD                = Utils.getMethod(List.class, "get", int.class);
   public static final MethodRef MAP_SIZE_METHOD                = Utils.getMethod(Map.class, "size");
   public static final MethodRef INTEGER_TO_STRING_METHOD       = Utils.getMethod(Integer.class, "toString", int.class);
+  public static final MethodRef LONG_TO_STRING_METHOD          = Utils.getMethod(Long.class, "toString", long.class);
   public static final MethodRef STRING_JOIN_METHOD             = Utils.getMethod(String.class, "join", CharSequence.class, CharSequence[].class);
   public static final MethodRef BIG_DECIMAL_COMPARE_TO_METHOD  = Utils.getMethod(BigDecimal.class, "compareTo", BigDecimal.class);
   public static final MethodRef OBJECT_GET_CLASS_METHOD        = Utils.getMethod(Object.class, "getClass");
@@ -1091,9 +1092,14 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       simpleIndex = compileIndex(expr.parent, expr.field);
       if (arrayElem) {
         if (!simpleIndex && !peek().is(INT)) {
-          box();
-          loadLocation(expr.field.location);
-          invokeMethod(RuntimeUtils.ARRAY_INDEX_METHOD);
+          if (peek().is(LONG)) {
+            safeLongToInt(expr.field.location, true, "Array index out of bounds: ");
+          }
+          else {
+            box();
+            loadLocation(expr.field.location);
+            invokeMethod(RuntimeUtils.ARRAY_INDEX_METHOD);
+          }
         }
         else {
           unbox(expr.field);
@@ -1114,7 +1120,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
         }
         mv.visitLabel(NONNULL_PARENT);
         mv.visitInsn(ARRAYLENGTH);
-        mv.visitInsn(IADD);
+        handleNegativeIndex(expr.field);
         mv.visitLabel(NOT_NEGATIVE);
       }
       else {
@@ -1207,6 +1213,23 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     }
     stack.freeSlot(temp);
     return null;
+  }
+
+  private void handleNegativeIndex(Expr expr) {
+    mv.visitInsn(SWAP);
+    mv.visitInsn(DUP_X1);
+    mv.visitInsn(IADD);
+    mv.visitInsn(DUP);
+    Label IN_RANGE = new Label();
+    mv.visitJumpInsn(IFGE, IN_RANGE);
+    mv.visitInsn(POP);
+    pushType(INT);
+    invokeMethod(INTEGER_TO_STRING_METHOD);
+    _throwErrorWithString("Array index out of bounds: ", expr.location);
+    popType();
+    mv.visitLabel(IN_RANGE);
+    mv.visitInsn(SWAP);
+    mv.visitInsn(POP);
   }
 
   private int saveAndDupVal() {
@@ -3368,10 +3391,14 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       }
     }
     compile(expr);
-    if (!peek().is(INT) || Properties.ENFORCE_LIMITS) {
+    if (!peek().is(INT,LONG) || Properties.ENFORCE_LIMITS) {
       box();
       loadLocation(expr.location);
       invokeMethod(RuntimeUtils.ARRAY_SIZE_METHOD);
+      isDefinitelyPositive = true;
+    }
+    else if (peek().is(LONG)) {
+      safeLongToInt(expr.location, false, "Array size out of bounds: ");
       isDefinitelyPositive = true;
     }
     return isDefinitelyPositive;
@@ -5460,7 +5487,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     mv.visitTypeInsn(NEW, Utils.RUNTIME_ERROR_INTERNAL);
     mv.visitInsn(DUP_X1);
     mv.visitInsn(SWAP);
-    _loadConst(msg);
+    loadConst(msg);
     mv.visitInsn(SWAP);
     invokeMethod(STRING_CONCAT_METHOD);
     _loadLocation(location);
@@ -6751,7 +6778,10 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
   private void loadArrElemOrStringChar(Expr parent, Expr index, boolean simpleIndex) {
     JactlType parentType = parent.type;
     expect(2);
-    if (!peek().is(INT)) {
+    if (peek().is(LONG)) {
+      safeLongToInt(index.location, true, "Array index out of bounds: ");
+    }
+    else if (!peek().is(INT)) {
       box();
       loadLocation(index.location);
       invokeMethod(RuntimeUtils.ARRAY_INDEX_METHOD);
@@ -6770,7 +6800,7 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       mv.visitInsn(SWAP);
       mv.visitInsn(DUP_X1);
       emitLength(parentType, parent.location);
-      mv.visitInsn(IADD);
+      handleNegativeIndex(index);
       mv.visitLabel(NOT_NEGATIVE);     // :NOT_NEGATIVE
     }
 
@@ -6780,8 +6810,28 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
              },
              () -> {
                invokeMethod(THROWABLE_GET_MESSAGE_METHOD);
-               _throwErrorWithString("Index out of bounds: ", index.location);
+               _throwErrorWithString("Array index out of bounds: ", index.location);
              });
+  }
+
+  private void safeLongToInt(Token location, boolean allowNegative, String errMsg) {
+    Label OUT_OF_RANGE = new Label();
+    _dupVal();
+    _loadConst(allowNegative ? (long)Integer.MIN_VALUE : (long)0);
+    mv.visitInsn(LCMP);
+    mv.visitJumpInsn(IFLT, OUT_OF_RANGE);
+    _dupVal();
+    _loadConst((long)Integer.MAX_VALUE);
+    mv.visitInsn(LCMP);
+    Label IN_RANGE = new Label();
+    mv.visitJumpInsn(IFLE, IN_RANGE);
+    mv.visitLabel(OUT_OF_RANGE);
+    invokeMethod(LONG_TO_STRING_METHOD);
+    _throwErrorWithString(errMsg, location);
+    mv.visitLabel(IN_RANGE);
+    mv.visitInsn(L2I);
+    popType();
+    pushType(INT);
   }
 
   private int length(Expr expr) {
@@ -6940,7 +6990,10 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     }
     else {
       compile(expr.field);
-      if (!expr.field.type.is(INT)) {
+      if (expr.field.type.is(LONG)) {
+        safeLongToInt(expr.field.location, true, "Array index out of bounds: ");
+      }
+      else if (!expr.field.type.is(INT)) {
         box();
         loadLocation(expr.field.location);
         invokeMethod(RuntimeUtils.ARRAY_INDEX_METHOD);
@@ -6951,8 +7004,8 @@ public class MethodCompiler implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
       mv.visitJumpInsn(IFGE, NOT_NEGATIVE);
       _loadLocal(parentVar);
       mv.visitInsn(ARRAYLENGTH);
-      mv.visitInsn(IADD);
-NOT_NEGATIVE: mv.visitLabel(NOT_NEGATIVE);
+      handleNegativeIndex(expr.field);
+      mv.visitLabel(NOT_NEGATIVE);    // :NOT_NEGATIVE
       tryCatch(ArrayIndexOutOfBoundsException.class, false,
                () -> {
                  // Have value,index on stack
